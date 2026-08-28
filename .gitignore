@@ -1,0 +1,4 @@
+schedules.json
+*.tmp
+node_modules/
+.env
