@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 import { nextRunAt, describe, validate } from './schedule.mjs'
+import { readBody, serialWriter } from './store.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -115,19 +116,13 @@ async function load() {
 }
 
 // Atomic: a torn write here loses every schedule, and the file is rewritten on
-// every fire. Writes are chained so two concurrent saves can't interleave.
-let writing = Promise.resolve()
-function save() {
-  const done = writing.then(async () => {
-    const tmp = `${STORE}.${process.pid}.tmp`
-    await writeFile(tmp, JSON.stringify(schedules, null, 2))
-    await rename(tmp, STORE)
-  })
-  // The caller sees the failure; the queue doesn't inherit it. Chaining off a
-  // rejected `writing` would skip every later write, silently, forever.
-  writing = done.catch(() => {})
-  return done
-}
+// every fire. `serialWriter` keeps concurrent saves from interleaving without
+// letting one failed write poison every save after it (see store.mjs).
+const save = serialWriter(async () => {
+  const tmp = `${STORE}.${process.pid}.tmp`
+  await writeFile(tmp, JSON.stringify(schedules, null, 2))
+  await rename(tmp, STORE)
+})
 
 const find = (id) => schedules.find((s) => s.id === id)
 
@@ -212,25 +207,6 @@ const send = (res, code, body, type) => {
   res.end(body)
 }
 const json = (res, code, obj) => send(res, code, JSON.stringify(obj), 'application/json')
-
-const readBody = (req) =>
-  new Promise((resolve, reject) => {
-    let raw = ''
-    req.on('data', (c) => {
-      raw += c
-      if (raw.length > 1e6) reject(new Error('body too large'))
-    })
-    // A malformed body is a 400, not a crash: this parse runs inside an event
-    // handler, so a throw here escapes the promise and takes the process down.
-    req.on('end', () => {
-      try {
-        resolve(raw ? JSON.parse(raw) : {})
-      } catch {
-        reject(new Error('malformed JSON body'))
-      }
-    })
-    req.on('error', reject)
-  })
 
 async function state(req) {
   const out = { viewer: viewer(req), schedules: schedules.map(view), now: new Date().toISOString() }
@@ -324,6 +300,13 @@ createServer(async (req, res) => {
     }
     send(res, 404, 'not found', 'text/plain')
   } catch (err) {
+    // An over-long body has already been paused, so nothing more is buffered.
+    // Answer 413 first and destroy the socket once that response is on the
+    // wire — destroying any earlier means the sender gets no status at all.
+    if (err.tooLarge) {
+      res.writeHead(413, { 'content-type': 'application/json', 'connection': 'close', ...CORS })
+      return res.end(JSON.stringify({ error: 'body too large' }), () => req.destroy())
+    }
     json(res, 400, { error: String(err.message ?? err) })
   }
 }).listen(PORT, async () => {
