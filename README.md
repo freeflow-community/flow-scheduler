@@ -125,6 +125,8 @@ deliberately no per-user ownership: `createdBy` is a signature, not a lock.
 
 ## What it shows
 
+![The schedule list](docs/schedule-list.png)
+
 One page. The **schedule list** is the main view, one row per schedule: the
 message's first line, the target `#channel`, the cadence in words ("every 15
 min", "daily at 09:00 PDT", "Mondays at 09:30 PDT"), when it next fires, its
@@ -132,6 +134,8 @@ last run and result (✓ or the error), who created it, and a switch that pauses
 it. **Post now** on the row fires the message immediately *without touching the
 schedule* — the "did I wire this right" button, and the fastest way to find out
 that the member isn't in the channel yet.
+
+![The new-schedule form](docs/new-schedule.png)
 
 **New schedule** opens a form: channel, message (multiline, posted verbatim —
 markdown renders exactly as it would for any message), and the cadence. The
