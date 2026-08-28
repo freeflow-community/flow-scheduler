@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 import { nextRunAt, describe, validate } from './schedule.mjs'
-import { readBody, serialWriter } from './store.mjs'
+import { readBody, serialWriter, postableChannels } from './store.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -80,26 +80,54 @@ async function bot() {
 }
 
 /**
- * The channels this bot may post to — exactly the ones it is a *member* of
- * (AC 7). The channel list also carries public channels it hasn't joined, and
- * offering those would build a schedule that 403s at fire time. Widening the
- * dropdown is therefore an invite, not a code change.
+ * The channels this bot may post to: **every public channel**, plus the private
+ * ones it has been invited to.
+ *
+ * This started as members-only, on the theory that offering anything else would
+ * build a schedule that 403s at fire time. The server says otherwise —
+ * `sendMessage` calls `requireChannelAccess`, which only refuses a *private*
+ * channel to a non-member, and then auto-joins on the first post to a public
+ * one. So the restriction bought nothing and cost an invite per channel
+ * (operator ruling, Scott, 2026-08-28). Private channels still need the invite,
+ * because there the membership check is real.
  */
 let channelCache = { at: 0, list: null }
 async function channels({ fresh = false } = {}) {
   if (!fresh && channelCache.list && Date.now() - channelCache.at < 30_000) return channelCache.list
   const { workspaceId } = await bot()
   const { channels: all } = await flow('GET', `/v1/workspaces/${workspaceId}/channels`)
-  const list = all
-    .filter((c) => c.isMember && c.kind === 'standard' && !c.archivedAt && c.name)
-    .map((c) => ({ id: c.id, name: c.name, isPrivate: c.isPrivate }))
-    .sort((a, b) => a.name.localeCompare(b.name))
+  const list = postableChannels(all)
   channelCache = { at: Date.now(), list }
   return list
 }
 
-const post = (channelId, body) =>
-  flow('POST', `/v1/channels/${channelId}/messages`, { clientMsgId: randomUUID(), body: String(body).slice(0, 12_000) })
+/**
+ * Post as the bot, joining first if it isn't a member yet.
+ *
+ * `sendMessage` would auto-join anyway, but it does so with a bare insert — no
+ * `member.joined` event and no "Scheduler joined the channel" line — so a
+ * channel would quietly gain a member the first time a schedule fired there.
+ * Joining explicitly costs one call, once per channel, and the channel sees who
+ * arrived instead of finding a bot in the member list later.
+ */
+async function post(channelId, body) {
+  // Via channels(), not the raw cache: a tick can fire before anyone has opened
+  // the UI, and an empty cache would silently fall back to the bare auto-join.
+  // Best-effort, though — if the channel list is briefly unavailable, still try
+  // the post rather than turning a transient read failure into a missed run.
+  let known = null
+  try {
+    known = (await channels()).find((c) => c.id === channelId)
+  } catch { /* fall through: sendMessage auto-joins public channels anyway */ }
+  if (known && !known.isMember) {
+    await flow('POST', `/v1/channels/${channelId}/join`)
+    known.isMember = true // one join per channel, not one per fire
+  }
+  return flow('POST', `/v1/channels/${channelId}/messages`, {
+    clientMsgId: randomUUID(),
+    body: String(body).slice(0, 12_000),
+  })
+}
 
 // --- store -----------------------------------------------------------------
 
@@ -238,7 +266,9 @@ createServer(async (req, res) => {
       const norm = validate(body)
       const chans = await channels()
       const chan = chans.find((c) => c.id === body.channelId)
-      if (!chan) throw new Error('that channel is not one the Scheduler bot belongs to — invite it there first')
+      // Public channels need no invite; a private one the bot isn't in doesn't
+      // appear in the list at all, so this only rejects the genuinely unreachable.
+      if (!chan) throw new Error('no such channel — a private channel needs the Scheduler bot invited to it first')
 
       const existing = body.id ? find(body.id) : null
       if (body.id && !existing) throw new Error('no such schedule')

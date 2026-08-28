@@ -294,9 +294,15 @@ function renderSheet(message = '') {
           <span class="cap">Channel</span>
           <select id="f-chan">
             ${chans.length
-              ? chans.map((c) => `<option value="${c.id}"${c.id === s.channelId ? ' selected' : ''}>#${esc(c.name)}</option>`).join('')
-              : '<option value="">— invite the Scheduler bot to a channel first —</option>'}
+              ? chans.map((c) => `<option value="${c.id}"${c.id === s.channelId ? ' selected' : ''}>#${esc(c.name)}${c.isMember ? '' : ' — will join'}</option>`).join('')
+              : '<option value="">— no channels available —</option>'}
           </select>
+          ${chans.some((c) => !c.isMember)
+            // Posting to a public channel needs no invite, but the bot does end
+            // up a member of it — say so here rather than let a channel discover
+            // a new member on its own.
+            ? '<span class="tz">Every public channel is listed. The Scheduler bot joins the ones marked <em>will join</em> when the schedule first fires.</span>'
+            : ''}
         </div>
         <div class="field">
           <span class="cap">Message</span>

@@ -1,9 +1,11 @@
-// Two small pieces of the server that are worth testing on their own: reading a
-// request body, and serialising writes to disk. Both had a failure mode where
-// the *first* bad input broke everything afterwards, which is exactly the shape
-// of bug a unit test catches and a manual click-through does not.
+// The pieces of the server worth testing on their own: reading a request body,
+// serialising writes to disk, and deciding which channels can be scheduled to.
+// The first two each had a failure mode where the *first* bad input broke
+// everything afterwards, which is exactly the shape of bug a unit test catches
+// and a manual click-through does not. The third is a permission rule, and
+// those are worth pinning down in a test whatever their shape.
 //
-// Nothing here knows about schedules or about Flow.
+// Nothing here talks to Flow or knows what a schedule is.
 
 /** Bodies above this are refused; a schedule is a few hundred bytes. */
 export const MAX_BODY_BYTES = 1e6
@@ -78,4 +80,25 @@ export function serialWriter(write) {
     queue = done.catch(() => {})
     return done
   }
+}
+
+/**
+ * Which channels a schedule may target, from the workspace channel list.
+ *
+ * **Every public channel**, plus the private ones the bot has been invited to.
+ * This was members-only at first, on the theory that offering anything else
+ * would build a schedule that 403s at fire time — but the server's
+ * `sendMessage` only refuses a *private* channel to a non-member, and
+ * auto-joins on the first post to a public one. So the restriction bought
+ * nothing and cost an invite per channel (operator ruling, 2026-08-28).
+ *
+ * `isMember` rides along so the UI can say which channels the bot will join,
+ * and so the poster knows when to join explicitly rather than letting the
+ * server add it silently.
+ */
+export function postableChannels(all) {
+  return (all ?? [])
+    .filter((c) => c.kind === 'standard' && !c.archivedAt && c.name && (!c.isPrivate || c.isMember))
+    .map((c) => ({ id: c.id, name: c.name, isPrivate: !!c.isPrivate, isMember: !!c.isMember }))
+    .sort((a, b) => a.name.localeCompare(b.name))
 }

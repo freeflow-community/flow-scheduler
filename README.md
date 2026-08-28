@@ -9,9 +9,10 @@ FLOW_AGENT_TOKEN=flow-agent-token-… node server.mjs   # → http://localhost:8
 node --test                                           # the next-run tests
 ```
 
-No dependencies, no build step, no install. Three files: `server.mjs`,
-`index.html`, and `schedule.mjs` (the next-run maths, kept separate because it
-is the only part with logic worth testing).
+No dependencies, no build step, no install. `server.mjs` and `index.html`, plus
+two modules kept separate because they are the parts with logic worth testing on
+their own: `schedule.mjs` (the next-run maths) and `store.mjs` (request bodies,
+serialised writes, and the channel rule).
 
 ## How it posts
 
@@ -21,10 +22,18 @@ there is no bridge daemon behind it and nothing listening on its behalf. Its
 non-expiring agent token lives in this app's env, and at fire time the app
 calls the ordinary `/v1` REST API to post as it.
 
-**Target channels are the channels the Scheduler member belongs to**, and the
-UI's dropdown lists exactly those. To make a new channel schedulable, invite the
-member to it — membership stays enforced where it already lives, and offering
-channels it hasn't joined would only build schedules that fail at fire time.
+**Every public channel is schedulable**, plus any private channel the Scheduler
+member has been invited to. Flow's `sendMessage` only refuses a *private*
+channel to a non-member — it auto-joins on the first post to a public one — so
+there is nothing to gain by making you invite the member channel by channel.
+Private channels still need the invite, because there the membership check is
+real.
+
+The member does become a member of a public channel it posts to. Rather than
+let that happen through Flow's silent auto-join, the app calls `join` explicitly
+before its first post, so the channel gets the usual *"Scheduler joined the
+channel"* line and can see who arrived. The dropdown marks those channels
+**will join** so it is no surprise.
 
 ## Config
 
@@ -132,8 +141,8 @@ message's first line, the target `#channel`, the cadence in words ("every 15
 min", "daily at 09:00 PDT", "Mondays at 09:30 PDT"), when it next fires, its
 last run and result (✓ or the error), who created it, and a switch that pauses
 it. **Post now** on the row fires the message immediately *without touching the
-schedule* — the "did I wire this right" button, and the fastest way to find out
-that the member isn't in the channel yet.
+schedule* — the "did I wire this right" button, and the fastest way to see the
+message land where you meant it to.
 
 ![The new-schedule form](docs/new-schedule.png)
 

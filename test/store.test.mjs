@@ -1,8 +1,9 @@
 // node --test
 //
-// Regressions for the two review findings. Both were bugs where one bad input
-// broke everything *after* it, so every test here checks the state the process
-// is left in, not just the one call's return value.
+// Regressions for the two review findings, plus the rule for which channels a
+// schedule may target. Both review bugs were cases where one bad input broke
+// everything *after* it, so those tests check the state the process is left in,
+// not just the one call's return value.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -12,7 +13,7 @@ import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { readBody, serialWriter, MAX_BODY_BYTES } from '../store.mjs'
+import { readBody, serialWriter, postableChannels, MAX_BODY_BYTES } from '../store.mjs'
 
 // A stand-in for an http request: the point is to emit `end` *ourselves*, so a
 // throw escaping the listener surfaces here as a synchronous throw out of
@@ -231,4 +232,49 @@ test('end to end: a failed write, then a real one that lands on disk', async () 
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+// ------------------------------------------------------ postableChannels
+
+const chan = (o) => ({ kind: 'standard', archivedAt: null, isPrivate: false, isMember: false, ...o })
+
+test('every public channel is schedulable, invited or not', () => {
+  // The rule this replaced was members-only. It was wrong: the server auto-joins
+  // on the first post to a public channel, so the restriction only cost an
+  // invite per channel.
+  const out = postableChannels([
+    chan({ id: '1', name: 'general', isMember: true }),
+    chan({ id: '2', name: 'random', isMember: false }),
+  ])
+  assert.deepEqual(out.map((c) => c.name), ['general', 'random'])
+  assert.deepEqual(out.map((c) => c.isMember), [true, false])
+})
+
+test('a private channel is schedulable only once the bot is invited', () => {
+  // Here the membership check is real — `requireChannelAccess` 404s a private
+  // channel to a non-member, so offering it would build a schedule that fails.
+  const out = postableChannels([
+    chan({ id: '1', name: 'leadership', isPrivate: true, isMember: false }),
+    chan({ id: '2', name: 'incident-42', isPrivate: true, isMember: true }),
+  ])
+  assert.deepEqual(out.map((c) => c.name), ['incident-42'])
+  assert.equal(out[0].isPrivate, true)
+})
+
+test('DMs, archived channels and nameless rows never appear', () => {
+  const out = postableChannels([
+    chan({ id: '1', name: null, kind: 'dm', isMember: true }),
+    chan({ id: '2', name: null, kind: 'group_dm', isMember: true }),
+    chan({ id: '3', name: 'old-project', archivedAt: '2026-01-01T00:00:00Z', isMember: true }),
+    chan({ id: '4', name: null, isMember: true }), // standard but unnamed
+    chan({ id: '5', name: 'keepers' }),
+  ])
+  assert.deepEqual(out.map((c) => c.name), ['keepers'])
+})
+
+test('the list is sorted by name and tolerates nothing at all', () => {
+  const out = postableChannels([chan({ id: '1', name: 'zulu' }), chan({ id: '2', name: 'alpha' })])
+  assert.deepEqual(out.map((c) => c.name), ['alpha', 'zulu'])
+  assert.deepEqual(postableChannels([]), [])
+  assert.deepEqual(postableChannels(undefined), [])
 })
