@@ -118,12 +118,15 @@ async function load() {
 // every fire. Writes are chained so two concurrent saves can't interleave.
 let writing = Promise.resolve()
 function save() {
-  writing = writing.then(async () => {
+  const done = writing.then(async () => {
     const tmp = `${STORE}.${process.pid}.tmp`
     await writeFile(tmp, JSON.stringify(schedules, null, 2))
     await rename(tmp, STORE)
   })
-  return writing
+  // The caller sees the failure; the queue doesn't inherit it. Chaining off a
+  // rejected `writing` would skip every later write, silently, forever.
+  writing = done.catch(() => {})
+  return done
 }
 
 const find = (id) => schedules.find((s) => s.id === id)
@@ -217,7 +220,15 @@ const readBody = (req) =>
       raw += c
       if (raw.length > 1e6) reject(new Error('body too large'))
     })
-    req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+    // A malformed body is a 400, not a crash: this parse runs inside an event
+    // handler, so a throw here escapes the promise and takes the process down.
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {})
+      } catch {
+        reject(new Error('malformed JSON body'))
+      }
+    })
     req.on('error', reject)
   })
 
